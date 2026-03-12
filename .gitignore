@@ -58,3 +58,8 @@ launchscreen.storyboard
 ignore.conf
 *.private.0
 *.private
+
+CLAUDE.md
+
+# Assets da Unity Asset Store (importar manualmente)
+Assets/TerrainDemoScene_URP/

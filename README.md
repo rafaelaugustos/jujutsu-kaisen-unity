@@ -36,12 +36,27 @@ O jogador controla um feiticeiro num mundo 3D — anda, corre, pula, explora e (
 ## Como Rodar
 
 1. Abrir o projeto no **Unity 6 LTS**
-2. Menu **JJK → Configurar Gojo** (importa FBX como Humanoid + cria AnimatorController)
-3. Abrir `Assets/Scenes/SampleScene.unity`
-4. Criar um **GameObject vazio** → renomear para "GameManager"
-5. Adicionar o componente **GameSetup**
-6. No Inspector, arrastar `Assets/Models/Gojo/Gojo.fbx` no campo **Character Model**
-7. **Play**
+2. **Importar o asset de terreno** (ver seção abaixo)
+3. Menu **JJK → Configurar Gojo** (importa FBX como Humanoid + cria AnimatorController)
+4. Abrir `Assets/Scenes/SampleScene.unity`
+5. Criar um **GameObject vazio** → renomear para "GameManager"
+6. Adicionar o componente **GameSetup**
+7. No Inspector, arrastar `Assets/Models/Gojo/Gojo.fbx` no campo **Character Model**
+8. **Play**
+
+### Assets obrigatórios da Unity Asset Store
+
+Estes assets não estão incluídos no repositório por serem muito pesados. Você precisa importá-los manualmente:
+
+| Asset | Link | Pasta esperada |
+|-------|------|----------------|
+| **Terrain Demo Scene (URP)** | [Unity Asset Store](https://assetstore.unity.com/packages/3d/environments/landscapes/terrain-demo-scene-urp-284640) | `Assets/TerrainDemoScene_URP/` |
+
+**Como importar:**
+1. Abrir a **Unity Asset Store** no navegador ou pela aba **Package Manager** no Unity
+2. Buscar por **"Terrain Demo Scene URP"**
+3. Adicionar ao seu projeto e clicar em **Import**
+4. Confirmar que a pasta `Assets/TerrainDemoScene_URP/` foi criada
 
 ## Estrutura do Projeto
 
