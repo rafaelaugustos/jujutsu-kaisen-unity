@@ -12,148 +12,250 @@ using UnityEngine.InputSystem;
 /// </summary>
 public class GameSetup : MonoBehaviour
 {
+    [Header("Personagem")]
+    [Tooltip("Modelo FBX do personagem. Se vazio, usa corpo procedural.")]
+    [SerializeField] private GameObject characterModel;
+
+    [Tooltip("AnimatorController do personagem. Se vazio, tenta encontrar automaticamente.")]
+    [SerializeField] private RuntimeAnimatorController animatorController;
+
+    private GameObject _player;
+
     void Awake()
     {
         CreateSkybox();
         CreateTerrain();
-        CreateEnvironmentObjects();
-        GameObject player = CreatePlayer();
-        CreateCamera(player.transform);
         CreateLighting();
         CreateAtmosphere();
     }
 
-    // =========================================================
-    // TERRAIN
-    // =========================================================
-
-    private void CreateTerrain()
+    void Start()
     {
-        // Main ground plane
-        GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
-        ground.name = "Ground";
-        ground.transform.position = Vector3.zero;
-        ground.transform.localScale = new Vector3(30f, 1f, 30f);
-        ground.layer = LayerMask.NameToLayer("Default");
-
-        var renderer = ground.GetComponent<Renderer>();
-        Material groundMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        groundMat.color = new Color(0.15f, 0.22f, 0.12f); // Dark grass green
-        groundMat.SetFloat("_Smoothness", 0.1f);
-        renderer.material = groundMat;
-
-        // Add some variation — second darker plane slightly below for depth
-        GameObject groundDark = GameObject.CreatePrimitive(PrimitiveType.Plane);
-        groundDark.name = "GroundDark";
-        groundDark.transform.position = new Vector3(0, -0.01f, 0);
-        groundDark.transform.localScale = new Vector3(35f, 1f, 35f);
-        var darkRenderer = groundDark.GetComponent<Renderer>();
-        Material darkMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        darkMat.color = new Color(0.08f, 0.12f, 0.06f);
-        darkRenderer.material = darkMat;
-
-        // Path (lighter strip)
-        GameObject path = GameObject.CreatePrimitive(PrimitiveType.Plane);
-        path.name = "Path";
-        path.transform.position = new Vector3(0, 0.005f, 0);
-        path.transform.localScale = new Vector3(1.5f, 1f, 30f);
-        var pathRenderer = path.GetComponent<Renderer>();
-        Material pathMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        pathMat.color = new Color(0.35f, 0.3f, 0.2f); // Dirt path
-        pathMat.SetFloat("_Smoothness", 0.05f);
-        pathRenderer.material = pathMat;
+        // Start roda depois que os Terrains já estão registrados como ativos
+        CreateEnvironmentObjects();
+        _player = CreatePlayer();
+        CreateCamera(_player.transform);
     }
 
     // =========================================================
-    // ENVIRONMENT OBJECTS (trees, rocks, etc.)
+    // TERRAIN — usa o TerrainHigh.prefab do pacote URP Demo
+    // =========================================================
+
+    private Terrain _terrain;
+    private static readonly string DEMO_PATH = "Assets/TerrainDemoScene_URP/";
+
+    // Posição de spawn — centro do tile (2,2) do mapa 4x4
+    // Cada tile = 1000 unidades, grid vai de (0,0) a (3000,3000)
+    private static readonly Vector3 SPAWN_POS = new Vector3(2000f, 0f, 2000f);
+
+    private void CreateTerrain()
+    {
+        // Instancia o terreno completo do pacote demo (16 tiles, já com texturas, grama, detalhes)
+        GameObject terrainPrefab = LoadAsset<GameObject>(DEMO_PATH + "Prefabs/Terrain/TerrainHigh.prefab");
+        if (terrainPrefab != null)
+        {
+            GameObject terrainObj = Instantiate(terrainPrefab, Vector3.zero, Quaternion.identity);
+            terrainObj.name = "Terrain";
+
+            // Encontra o terrain tile mais perto do spawn para referência de altura
+            Terrain[] terrains = terrainObj.GetComponentsInChildren<Terrain>();
+            float closestDist = float.MaxValue;
+            foreach (var t in terrains)
+            {
+                float dist = Vector3.Distance(t.transform.position + t.terrainData.size * 0.5f, SPAWN_POS);
+                if (dist < closestDist)
+                {
+                    closestDist = dist;
+                    _terrain = t;
+                }
+            }
+
+            Debug.Log($"[GameSetup] Terrain carregado: {terrains.Length} tiles. Spawn em {SPAWN_POS}");
+        }
+        else
+        {
+            Debug.LogWarning("[GameSetup] TerrainHigh.prefab não encontrado. Importou o pacote Unity Terrain URP Demo Scene?");
+            // Fallback: plano simples
+            GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            ground.name = "Ground";
+            ground.transform.localScale = new Vector3(50f, 1f, 50f);
+            ground.transform.position = SPAWN_POS;
+        }
+    }
+
+    private float GetTerrainHeight(float worldX, float worldZ)
+    {
+        // Raycast de cima pra baixo — funciona com qualquer terrain/collider
+        Vector3 origin = new Vector3(worldX, 1000f, worldZ);
+        if (Physics.Raycast(origin, Vector3.down, out RaycastHit hit, 2000f, ~0, QueryTriggerInteraction.Ignore))
+            return hit.point.y;
+
+        // Fallback: tenta SampleHeight nos terrains ativos
+        foreach (var t in Terrain.activeTerrains)
+        {
+            Vector3 tPos = t.transform.position;
+            Vector3 tSize = t.terrainData.size;
+            if (worldX >= tPos.x && worldX <= tPos.x + tSize.x &&
+                worldZ >= tPos.z && worldZ <= tPos.z + tSize.z)
+            {
+                return t.SampleHeight(new Vector3(worldX, 0, worldZ)) + tPos.y;
+            }
+        }
+        return 0f;
+    }
+
+
+    /// <summary>Carrega asset do projeto (Editor only).</summary>
+    private T LoadAsset<T>(string path) where T : Object
+    {
+        #if UNITY_EDITOR
+        return UnityEditor.AssetDatabase.LoadAssetAtPath<T>(path);
+        #else
+        return null;
+        #endif
+    }
+
+    /// <summary>Carrega todos os prefabs de uma pasta.</summary>
+    private GameObject[] LoadPrefabsFromFolder(string folderPath)
+    {
+        #if UNITY_EDITOR
+        string[] guids = UnityEditor.AssetDatabase.FindAssets("t:Prefab", new[] { folderPath });
+        GameObject[] prefabs = new GameObject[guids.Length];
+        for (int i = 0; i < guids.Length; i++)
+        {
+            string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guids[i]);
+            prefabs[i] = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(path);
+        }
+        return prefabs;
+        #else
+        return new GameObject[0];
+        #endif
+    }
+
+    // =========================================================
+    // ENVIRONMENT — objetos espalhados pelo terreno real
     // =========================================================
 
     private void CreateEnvironmentObjects()
     {
-        // Trees (cylinder trunk + sphere canopy)
-        Vector3[] treePositions = {
-            new Vector3(-8, 0, -5), new Vector3(-12, 0, 3), new Vector3(-6, 0, 15),
-            new Vector3(10, 0, -8), new Vector3(14, 0, 5), new Vector3(8, 0, 20),
-            new Vector3(-15, 0, -15), new Vector3(18, 0, -12), new Vector3(-10, 0, 25),
-            new Vector3(5, 0, -20), new Vector3(-20, 0, 10), new Vector3(12, 0, 18),
-        };
+        GameObject[] treePrefabs = LoadPrefabsFromFolder(DEMO_PATH + "Prefabs/Trees");
+        GameObject[] rockPrefabs = LoadPrefabsFromFolder(DEMO_PATH + "Prefabs/Rocks");
+        GameObject[] bushPrefabs = LoadPrefabsFromFolder(DEMO_PATH + "Prefabs/Details");
+        GameObject waterPrefab = LoadAsset<GameObject>(DEMO_PATH + "Prefabs/Water/WaterPlane.prefab");
+        GameObject skyboxPrefab = LoadAsset<GameObject>(DEMO_PATH + "Prefabs/Skybox/Skybox_Mountains.prefab");
 
-        foreach (var pos in treePositions)
+        GameObject envParent = new GameObject("Environment");
+
+        // --- SKYBOX de montanhas (panorama 3D ao redor do mapa) ---
+        if (skyboxPrefab != null)
         {
-            float height = Random.Range(3f, 6f);
-            float canopySize = Random.Range(1.5f, 3f);
-            CreateTree(pos, height, canopySize);
+            GameObject skybox = Instantiate(skyboxPrefab, Vector3.zero, Quaternion.identity);
+            skybox.name = "SkyboxMountains";
+            skybox.transform.parent = envParent.transform;
         }
 
-        // Rocks
-        Vector3[] rockPositions = {
-            new Vector3(-3, 0, 8), new Vector3(5, 0, -3), new Vector3(-7, 0, -12),
-            new Vector3(15, 0, 10), new Vector3(-18, 0, -5), new Vector3(9, 0, -15),
-        };
-
-        foreach (var pos in rockPositions)
+        // --- ÁRVORES espalhadas ao redor do spawn ---
+        if (treePrefabs.Length > 0)
         {
-            float scale = Random.Range(0.5f, 1.5f);
-            CreateRock(pos, scale);
+            GameObject treesParent = new GameObject("Trees");
+            treesParent.transform.parent = envParent.transform;
+
+            for (int i = 0; i < 60; i++)
+            {
+                float angle = Random.Range(0f, 360f) * Mathf.Deg2Rad;
+                float dist = Random.Range(30f, 400f);
+                float tx = SPAWN_POS.x + Mathf.Cos(angle) * dist;
+                float tz = SPAWN_POS.z + Mathf.Sin(angle) * dist;
+                float ty = GetTerrainHeight(tx, tz);
+
+                if (ty < 0.1f) continue; // Pular se não achou terreno
+
+                GameObject prefab = treePrefabs[Random.Range(0, treePrefabs.Length)];
+                GameObject tree = Instantiate(prefab, new Vector3(tx, ty, tz),
+                    Quaternion.Euler(0, Random.Range(0f, 360f), 0));
+                tree.transform.localScale = Vector3.one * Random.Range(0.7f, 1.5f);
+                tree.transform.parent = treesParent.transform;
+            }
         }
 
-        // Torii gate (iconic Japanese gate)
-        CreateToriiGate(new Vector3(0, 0, 10));
-    }
+        // --- PEDRAS espalhadas ---
+        if (rockPrefabs.Length > 0)
+        {
+            GameObject rocksParent = new GameObject("Rocks");
+            rocksParent.transform.parent = envParent.transform;
 
-    private void CreateTree(Vector3 position, float height, float canopySize)
-    {
-        GameObject tree = new GameObject("Tree");
-        tree.transform.position = position;
+            for (int i = 0; i < 25; i++)
+            {
+                float angle = Random.Range(0f, 360f) * Mathf.Deg2Rad;
+                float dist = Random.Range(20f, 300f);
+                float rx = SPAWN_POS.x + Mathf.Cos(angle) * dist;
+                float rz = SPAWN_POS.z + Mathf.Sin(angle) * dist;
+                float ry = GetTerrainHeight(rx, rz);
 
-        // Trunk
-        GameObject trunk = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-        trunk.transform.parent = tree.transform;
-        trunk.transform.localPosition = new Vector3(0, height / 2f, 0);
-        trunk.transform.localScale = new Vector3(0.3f, height / 2f, 0.3f);
+                if (ry < 0.1f) continue;
 
-        Material trunkMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        trunkMat.color = new Color(0.25f, 0.15f, 0.08f);
-        trunk.GetComponent<Renderer>().material = trunkMat;
+                GameObject prefab = rockPrefabs[Random.Range(0, rockPrefabs.Length)];
+                GameObject rock = Instantiate(prefab, new Vector3(rx, ry, rz),
+                    Quaternion.Euler(Random.Range(-5f, 5f), Random.Range(0f, 360f), Random.Range(-5f, 5f)));
+                rock.transform.localScale = Vector3.one * Random.Range(0.5f, 2.5f);
+                rock.transform.parent = rocksParent.transform;
+            }
+        }
 
-        // Canopy
-        GameObject canopy = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        canopy.transform.parent = tree.transform;
-        canopy.transform.localPosition = new Vector3(0, height + canopySize * 0.3f, 0);
-        canopy.transform.localScale = Vector3.one * canopySize;
+        // --- ARBUSTOS e GRAMA ---
+        if (bushPrefabs.Length > 0)
+        {
+            GameObject bushParent = new GameObject("Bushes");
+            bushParent.transform.parent = envParent.transform;
 
-        Material canopyMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        float g = Random.Range(0.2f, 0.4f);
-        canopyMat.color = new Color(0.05f, g, 0.05f);
-        canopy.GetComponent<Renderer>().material = canopyMat;
+            for (int i = 0; i < 40; i++)
+            {
+                float angle = Random.Range(0f, 360f) * Mathf.Deg2Rad;
+                float dist = Random.Range(15f, 250f);
+                float bx = SPAWN_POS.x + Mathf.Cos(angle) * dist;
+                float bz = SPAWN_POS.z + Mathf.Sin(angle) * dist;
+                float by = GetTerrainHeight(bx, bz);
 
-        // Second canopy blob for volume
-        GameObject canopy2 = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        canopy2.transform.parent = tree.transform;
-        canopy2.transform.localPosition = new Vector3(
-            Random.Range(-0.5f, 0.5f),
-            height + canopySize * 0.1f,
-            Random.Range(-0.5f, 0.5f)
-        );
-        canopy2.transform.localScale = Vector3.one * canopySize * 0.7f;
-        canopy2.GetComponent<Renderer>().material = canopyMat;
-    }
+                if (by < 0.1f) continue;
 
-    private void CreateRock(Vector3 position, float scale)
-    {
-        GameObject rock = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        rock.name = "Rock";
-        rock.transform.position = position + Vector3.up * scale * 0.3f;
-        rock.transform.localScale = new Vector3(scale * 1.3f, scale * 0.7f, scale);
-        rock.transform.rotation = Quaternion.Euler(
-            Random.Range(-10f, 10f), Random.Range(0f, 360f), Random.Range(-10f, 10f)
-        );
+                GameObject prefab = bushPrefabs[Random.Range(0, bushPrefabs.Length)];
+                GameObject bush = Instantiate(prefab, new Vector3(bx, by, bz),
+                    Quaternion.Euler(0, Random.Range(0f, 360f), 0));
+                bush.transform.localScale = Vector3.one * Random.Range(0.6f, 1.4f);
+                bush.transform.parent = bushParent.transform;
+            }
+        }
 
-        Material rockMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        float gray = Random.Range(0.25f, 0.4f);
-        rockMat.color = new Color(gray, gray * 0.95f, gray * 0.9f);
-        rockMat.SetFloat("_Smoothness", 0.15f);
-        rock.GetComponent<Renderer>().material = rockMat;
+        // --- ÁGUA (lago) ---
+        if (waterPrefab != null)
+        {
+            // Procura um ponto mais baixo do terreno perto do spawn pra colocar água
+            float bestY = float.MaxValue;
+            float bestX = SPAWN_POS.x + 150f, bestZ = SPAWN_POS.z + 100f;
+            for (int i = 0; i < 20; i++)
+            {
+                float wx = SPAWN_POS.x + Random.Range(-300f, 300f);
+                float wz = SPAWN_POS.z + Random.Range(-300f, 300f);
+                float wy = GetTerrainHeight(wx, wz);
+                if (wy > 0.1f && wy < bestY)
+                {
+                    bestY = wy;
+                    bestX = wx;
+                    bestZ = wz;
+                }
+            }
+
+            GameObject water = Instantiate(waterPrefab, new Vector3(bestX, bestY - 0.5f, bestZ), Quaternion.identity);
+            water.name = "Lake";
+            water.transform.localScale = new Vector3(8f, 1f, 8f);
+            water.transform.parent = envParent.transform;
+        }
+
+        // --- TORII GATE ---
+        float toriiX = SPAWN_POS.x + 30f;
+        float toriiZ = SPAWN_POS.z + 30f;
+        float toriiY = GetTerrainHeight(toriiX, toriiZ);
+        CreateToriiGate(new Vector3(toriiX, toriiY, toriiZ));
     }
 
     private void CreateToriiGate(Vector3 position)
@@ -162,30 +264,27 @@ public class GameSetup : MonoBehaviour
         gate.transform.position = position;
 
         Material toriiMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        toriiMat.color = new Color(0.7f, 0.1f, 0.05f); // Traditional red
+        toriiMat.color = new Color(0.7f, 0.1f, 0.05f);
+        toriiMat.SetFloat("_Smoothness", 0.2f);
 
-        // Left pillar
         GameObject leftPillar = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         leftPillar.transform.parent = gate.transform;
         leftPillar.transform.localPosition = new Vector3(-2f, 3f, 0);
-        leftPillar.transform.localScale = new Vector3(0.3f, 3f, 0.3f);
+        leftPillar.transform.localScale = new Vector3(0.35f, 3f, 0.35f);
         leftPillar.GetComponent<Renderer>().material = toriiMat;
 
-        // Right pillar
         GameObject rightPillar = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         rightPillar.transform.parent = gate.transform;
         rightPillar.transform.localPosition = new Vector3(2f, 3f, 0);
-        rightPillar.transform.localScale = new Vector3(0.3f, 3f, 0.3f);
+        rightPillar.transform.localScale = new Vector3(0.35f, 3f, 0.35f);
         rightPillar.GetComponent<Renderer>().material = toriiMat;
 
-        // Top beam
         GameObject topBeam = GameObject.CreatePrimitive(PrimitiveType.Cube);
         topBeam.transform.parent = gate.transform;
         topBeam.transform.localPosition = new Vector3(0, 6.2f, 0);
         topBeam.transform.localScale = new Vector3(5.5f, 0.35f, 0.5f);
         topBeam.GetComponent<Renderer>().material = toriiMat;
 
-        // Lower beam
         GameObject lowerBeam = GameObject.CreatePrimitive(PrimitiveType.Cube);
         lowerBeam.transform.parent = gate.transform;
         lowerBeam.transform.localPosition = new Vector3(0, 5.2f, 0);
@@ -200,28 +299,94 @@ public class GameSetup : MonoBehaviour
     private GameObject CreatePlayer()
     {
         GameObject player = new GameObject("Player");
-        player.transform.position = new Vector3(0, 0.05f, 0);
+        float spawnY = GetTerrainHeight(SPAWN_POS.x, SPAWN_POS.z);
+        player.transform.position = new Vector3(SPAWN_POS.x, spawnY, SPAWN_POS.z);
 
-        // --- Build humanoid body ---
+        GameObject modelPrefab = FindCharacterModel();
+        if (modelPrefab != null)
+        {
+            // --- Modelo 3D (FBX) ---
+            GameObject model = Instantiate(modelPrefab, player.transform);
+            model.name = "Model";
+            model.transform.localPosition = Vector3.zero;
+            model.transform.localRotation = Quaternion.identity;
+
+            // Configura Animator com o controller
+            Animator animator = model.GetComponentInChildren<Animator>();
+            if (animator == null)
+                animator = model.AddComponent<Animator>();
+
+            // Desativa Root Motion — movimento é controlado pelo CharacterController
+            animator.applyRootMotion = false;
+
+            RuntimeAnimatorController ctrl = FindAnimatorController();
+            if (ctrl != null)
+                animator.runtimeAnimatorController = ctrl;
+            else
+                Debug.LogWarning("[GameSetup] AnimatorController não encontrado. Rode JJK → Configurar Gojo no menu.");
+        }
+        else
+        {
+            // --- Fallback: corpo procedural ---
+            CreateProceduralBody(player.transform);
+        }
+
+        // --- CharacterController ---
+        CharacterController cc = player.AddComponent<CharacterController>();
+        cc.skinWidth = 0.01f;
+        cc.height = 1.8f;
+        cc.radius = 0.3f;
+        cc.center = new Vector3(0, 0.9f, 0);
+        cc.slopeLimit = 45f;
+        cc.stepOffset = 0.3f;
+
+        // --- PlayerInput (Input System) ---
+        PlayerInput input = player.AddComponent<PlayerInput>();
+        InputActionAsset inputActions = FindInputActions();
+        if (inputActions != null)
+        {
+            input.actions = inputActions;
+            input.defaultActionMap = "Player";
+            input.notificationBehavior = PlayerNotifications.SendMessages;
+        }
+        else
+        {
+            Debug.LogWarning("[GameSetup] InputSystem_Actions não encontrado. Player não responderá a input.");
+        }
+
+        // --- Player Controller ---
+        player.AddComponent<PlayerController>();
+
+        // --- HUD ---
+        player.AddComponent<PlayerHUD>();
+
+        // Animação procedural só quando não tem modelo 3D
+        if (modelPrefab == null)
+            player.AddComponent<ProceduralWalkAnimation>();
+
+        return player;
+    }
+
+    private void CreateProceduralBody(Transform parent)
+    {
         GameObject body = new GameObject("Body");
-        body.transform.parent = player.transform;
+        body.transform.parent = parent;
         body.transform.localPosition = Vector3.zero;
 
-        // Colors (Megumi-inspired: dark blue/purple)
         Material bodyMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        bodyMat.color = new Color(0.1f, 0.08f, 0.2f); // Dark uniform
+        bodyMat.color = new Color(0.1f, 0.08f, 0.2f);
         bodyMat.SetFloat("_Smoothness", 0.3f);
 
         Material skinMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        skinMat.color = new Color(0.85f, 0.72f, 0.6f); // Skin tone
+        skinMat.color = new Color(0.85f, 0.72f, 0.6f);
         skinMat.SetFloat("_Smoothness", 0.4f);
 
         Material hairMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        hairMat.color = new Color(0.05f, 0.05f, 0.1f); // Dark hair
+        hairMat.color = new Color(0.05f, 0.05f, 0.1f);
         hairMat.SetFloat("_Smoothness", 0.5f);
 
         Material eyeMat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-        eyeMat.color = new Color(0.2f, 0.6f, 0.3f); // Green eyes
+        eyeMat.color = new Color(0.2f, 0.6f, 0.3f);
         eyeMat.SetFloat("_Smoothness", 0.8f);
         eyeMat.EnableKeyword("_EMISSION");
         eyeMat.SetColor("_EmissionColor", new Color(0.1f, 0.4f, 0.2f));
@@ -244,7 +409,7 @@ public class GameSetup : MonoBehaviour
         head.GetComponent<Renderer>().material = skinMat;
         Destroy(head.GetComponent<Collider>());
 
-        // Hair (slightly larger sphere on top/back of head)
+        // Hair
         GameObject hair = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         hair.name = "Hair";
         hair.transform.parent = body.transform;
@@ -278,7 +443,6 @@ public class GameSetup : MonoBehaviour
         // Arms
         for (int side = -1; side <= 1; side += 2)
         {
-            // Upper arm
             GameObject upperArm = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             upperArm.name = side < 0 ? "LeftUpperArm" : "RightUpperArm";
             upperArm.transform.parent = body.transform;
@@ -288,7 +452,6 @@ public class GameSetup : MonoBehaviour
             upperArm.GetComponent<Renderer>().material = bodyMat;
             Destroy(upperArm.GetComponent<Collider>());
 
-            // Lower arm (skin visible)
             GameObject lowerArm = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             lowerArm.name = side < 0 ? "LeftLowerArm" : "RightLowerArm";
             lowerArm.transform.parent = body.transform;
@@ -297,7 +460,6 @@ public class GameSetup : MonoBehaviour
             lowerArm.GetComponent<Renderer>().material = skinMat;
             Destroy(lowerArm.GetComponent<Collider>());
 
-            // Hand
             GameObject hand = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             hand.name = side < 0 ? "LeftHand" : "RightHand";
             hand.transform.parent = body.transform;
@@ -310,7 +472,6 @@ public class GameSetup : MonoBehaviour
         // Legs
         for (int side = -1; side <= 1; side += 2)
         {
-            // Upper leg
             GameObject upperLeg = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             upperLeg.name = side < 0 ? "LeftUpperLeg" : "RightUpperLeg";
             upperLeg.transform.parent = body.transform;
@@ -319,7 +480,6 @@ public class GameSetup : MonoBehaviour
             upperLeg.GetComponent<Renderer>().material = bodyMat;
             Destroy(upperLeg.GetComponent<Collider>());
 
-            // Lower leg
             GameObject lowerLeg = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             lowerLeg.name = side < 0 ? "LeftLowerLeg" : "RightLowerLeg";
             lowerLeg.transform.parent = body.transform;
@@ -328,7 +488,6 @@ public class GameSetup : MonoBehaviour
             lowerLeg.GetComponent<Renderer>().material = bodyMat;
             Destroy(lowerLeg.GetComponent<Collider>());
 
-            // Foot / shoe
             GameObject foot = GameObject.CreatePrimitive(PrimitiveType.Cube);
             foot.name = side < 0 ? "LeftFoot" : "RightFoot";
             foot.transform.parent = body.transform;
@@ -337,36 +496,37 @@ public class GameSetup : MonoBehaviour
             foot.GetComponent<Renderer>().material = bodyMat;
             Destroy(foot.GetComponent<Collider>());
         }
+    }
 
-        // --- CharacterController ---
-        CharacterController cc = player.AddComponent<CharacterController>();
-        cc.height = 1.8f;
-        cc.radius = 0.3f;
-        cc.center = new Vector3(0, 0.9f, 0);
-        cc.slopeLimit = 45f;
-        cc.stepOffset = 0.3f;
+    private GameObject FindCharacterModel()
+    {
+        if (characterModel != null) return characterModel;
 
-        // --- PlayerInput (Input System) ---
-        PlayerInput input = player.AddComponent<PlayerInput>();
-        InputActionAsset inputActions = FindInputActions();
-        if (inputActions != null)
+        #if UNITY_EDITOR
+        // Auto-encontra o modelo Gojo no projeto
+        string[] guids = UnityEditor.AssetDatabase.FindAssets("Gojo t:Model", new[] { "Assets/Models" });
+        if (guids.Length > 0)
         {
-            input.actions = inputActions;
-            input.defaultActionMap = "Player";
-            input.notificationBehavior = PlayerNotifications.SendMessages;
+            string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guids[0]);
+            return UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(path);
         }
-        else
+        #endif
+        return null;
+    }
+
+    private RuntimeAnimatorController FindAnimatorController()
+    {
+        if (animatorController != null) return animatorController;
+
+        #if UNITY_EDITOR
+        string[] guids = UnityEditor.AssetDatabase.FindAssets("GojoAnimator t:AnimatorController");
+        if (guids.Length > 0)
         {
-            Debug.LogWarning("[GameSetup] InputSystem_Actions not found. Player won't respond to input.");
+            string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guids[0]);
+            return UnityEditor.AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(path);
         }
-
-        // --- Player Controller ---
-        player.AddComponent<PlayerController>();
-
-        // --- Simple walk animation (procedural leg/arm swing) ---
-        player.AddComponent<ProceduralWalkAnimation>();
-
-        return player;
+        #endif
+        return null;
     }
 
     private InputActionAsset FindInputActions()
@@ -461,7 +621,7 @@ public class GameSetup : MonoBehaviour
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.Linear;
         RenderSettings.fogColor = new Color(0.15f, 0.18f, 0.28f);
-        RenderSettings.fogStartDistance = 40f;
-        RenderSettings.fogEndDistance = 120f;
+        RenderSettings.fogStartDistance = 100f;
+        RenderSettings.fogEndDistance = 400f;
     }
 }

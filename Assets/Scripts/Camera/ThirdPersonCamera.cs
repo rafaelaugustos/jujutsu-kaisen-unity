@@ -10,18 +10,18 @@ public class ThirdPersonCamera : MonoBehaviour
     public float defaultDistance = 5f;
     public float minDistance = 2f;
     public float maxDistance = 10f;
-    public float scrollSpeed = 2f;
+    public float scrollSpeed = 0.5f;
 
     [Header("Rotation")]
-    public float mouseSensitivity = 2f;
+    public float mouseSensitivity = 0.15f;
     public float minPitch = -30f;
     public float maxPitch = 60f;
 
     [Header("Offset")]
-    public Vector3 shoulderOffset = new Vector3(0.5f, 1.5f, 0f);
+    public float heightOffset = 1.5f;
 
     [Header("Smoothing")]
-    public float positionSmoothing = 0.1f;
+    public float positionSmoothing = 0.08f;
     public float collisionPadding = 0.2f;
 
     [Header("Collision")]
@@ -30,8 +30,6 @@ public class ThirdPersonCamera : MonoBehaviour
     private float _yaw;
     private float _pitch = 15f;
     private float _currentDistance;
-    private Vector2 _lookInput;
-    private float _scrollInput;
     private Vector3 _smoothVelocity;
 
     void Start()
@@ -40,9 +38,8 @@ public class ThirdPersonCamera : MonoBehaviour
 
         if (target != null)
         {
-            Vector3 angles = transform.eulerAngles;
-            _yaw = angles.y;
-            _pitch = angles.x;
+            Vector3 dir = transform.position - target.position;
+            _yaw = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
         }
     }
 
@@ -54,29 +51,31 @@ public class ThirdPersonCamera : MonoBehaviour
         UpdateCameraPosition();
     }
 
-    // --- Input ---
-
-    public void OnLook(InputValue value)
-    {
-        _lookInput = value.Get<Vector2>();
-    }
-
-    public void OnScrollWheel(InputValue value)
-    {
-        _scrollInput = value.Get<Vector2>().y;
-    }
-
     private void HandleInput()
     {
-        _yaw += _lookInput.x * mouseSensitivity;
-        _pitch -= _lookInput.y * mouseSensitivity;
-        _pitch = Mathf.Clamp(_pitch, minPitch, maxPitch);
-
-        // Scroll zoom
-        if (Mathf.Abs(_scrollInput) > 0.01f)
+        // Lê mouse direto — não depende de SendMessages
+        if (Mouse.current != null)
         {
-            _currentDistance -= _scrollInput * scrollSpeed * Time.deltaTime;
-            _currentDistance = Mathf.Clamp(_currentDistance, minDistance, maxDistance);
+            Vector2 delta = Mouse.current.delta.ReadValue();
+            _yaw += delta.x * mouseSensitivity;
+            _pitch -= delta.y * mouseSensitivity;
+            _pitch = Mathf.Clamp(_pitch, minPitch, maxPitch);
+
+            float scroll = Mouse.current.scroll.ReadValue().y;
+            if (Mathf.Abs(scroll) > 0.01f)
+            {
+                _currentDistance -= scroll * scrollSpeed * Time.deltaTime;
+                _currentDistance = Mathf.Clamp(_currentDistance, minDistance, maxDistance);
+            }
+        }
+
+        // Suporte a gamepad (stick direito)
+        if (Gamepad.current != null)
+        {
+            Vector2 stick = Gamepad.current.rightStick.ReadValue();
+            _yaw += stick.x * mouseSensitivity * 8f;
+            _pitch -= stick.y * mouseSensitivity * 8f;
+            _pitch = Mathf.Clamp(_pitch, minPitch, maxPitch);
         }
     }
 
@@ -84,25 +83,31 @@ public class ThirdPersonCamera : MonoBehaviour
     {
         Quaternion rotation = Quaternion.Euler(_pitch, _yaw, 0f);
 
-        // Target position with shoulder offset
-        Vector3 targetPos = target.position + target.TransformDirection(shoulderOffset);
+        // Ponto de foco: posição do player + offset vertical
+        Vector3 focusPoint = target.position + Vector3.up * heightOffset;
 
-        // Desired camera position behind the target
-        Vector3 desiredPos = targetPos - rotation * Vector3.forward * _currentDistance;
+        // Posição desejada atrás do alvo
+        Vector3 desiredPos = focusPoint - rotation * Vector3.forward * _currentDistance;
 
-        // Collision check
+        // Colisão — não atravessa objetos (ignora terrain e player)
         float adjustedDistance = _currentDistance;
-        if (Physics.Raycast(targetPos, desiredPos - targetPos, out RaycastHit hit,
+        Vector3 dirToCamera = desiredPos - focusPoint;
+        if (Physics.Raycast(focusPoint, dirToCamera.normalized, out RaycastHit hit,
             _currentDistance, collisionMask, QueryTriggerInteraction.Ignore))
         {
-            adjustedDistance = hit.distance - collisionPadding;
-            adjustedDistance = Mathf.Max(adjustedDistance, minDistance * 0.5f);
+            // Ignora terreno e o próprio player
+            if (hit.collider.GetComponent<Terrain>() == null &&
+                (target == null || !hit.transform.IsChildOf(target)))
+            {
+                adjustedDistance = hit.distance - collisionPadding;
+                adjustedDistance = Mathf.Max(adjustedDistance, minDistance * 0.5f);
+            }
         }
 
-        Vector3 finalPos = targetPos - rotation * Vector3.forward * adjustedDistance;
+        Vector3 finalPos = focusPoint - rotation * Vector3.forward * adjustedDistance;
 
-        // Smooth follow
+        // Follow suave
         transform.position = Vector3.SmoothDamp(transform.position, finalPos, ref _smoothVelocity, positionSmoothing);
-        transform.LookAt(targetPos);
+        transform.LookAt(focusPoint);
     }
 }
